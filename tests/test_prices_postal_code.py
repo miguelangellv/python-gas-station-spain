@@ -63,3 +63,10 @@ async def test_get_gas_stations_has_postal_code():
     with patch("gas_station_spain_api.gas_station._create_session", return_value=_session("post", payload)):
         stations = await gss.get_gas_stations(province_id=7)
     assert stations[0].postal_code == "07001"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("product_id, key", [(16, "precioBioetanol"), (22, "precioHidrogeno")])
+async def test_get_price_bioethanol_and_hydrogen(product_id, key):
+    with patch("gas_station_spain_api.gas_station._create_session", return_value=_session("get", {key: 1.5})):
+        assert await gss.get_price(1234, product_id) == 1.5

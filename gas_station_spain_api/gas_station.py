@@ -182,6 +182,38 @@ async def get_gas_stations(
 
 
 @tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), reraise=True)
+async def get_prices_by_province(province_id: int, product_id: int) -> dict[int, float]:
+    """Get the price of one product in all stations of a province, by station id.
+
+    One request for all stations of a province, instead of one per station.
+    """
+
+    headers = {"Accept": "application/json"}
+    session = _create_session(headers=headers)
+    response = await session.post(
+        _STATIONS_ENDPOINT,
+        json={
+            "tipoEstacion": "EESS",
+            "idProvincia": province_id,
+            "idMunicipio": None,
+            "idProducto": product_id,
+        },
+    )
+
+    if response.status >= 500:
+        await session.close()
+        raise GasStationServerUnavailableException(response.status)
+
+    data = await response.json()
+    await session.close()
+    return {
+        s["estacion"]["id"]: s["precio"]
+        for s in data["estaciones"]
+        if s.get("precio") is not None
+    }
+
+
+@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), reraise=True)
 async def get_price(station_id, product_id) -> float:
     """Get the actual product price in selected station."""
 

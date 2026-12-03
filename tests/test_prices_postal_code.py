@@ -70,3 +70,20 @@ async def test_get_gas_stations_has_postal_code():
 async def test_get_price_bioethanol_and_hydrogen(product_id, key):
     with patch("gas_station_spain_api.gas_station._create_session", return_value=_session("get", {key: 1.5})):
         assert await gss.get_price(1234, product_id) == 1.5
+
+
+@pytest.mark.asyncio
+async def test_get_prices_by_province():
+    payload = {
+        "estaciones": [
+            {"precio": 1.549, "estacion": {"id": 2225}},
+            {"precio": 1.715, "estacion": {"id": 2352}},
+            {"precio": None, "estacion": {"id": 9999}},
+        ]
+    }
+    session = _session("post", payload)
+    with patch("gas_station_spain_api.gas_station._create_session", return_value=session):
+        prices = await gss.get_prices_by_province(17, 4)
+    assert prices == {2225: 1.549, 2352: 1.715}
+    assert session.post.await_args.kwargs["json"]["idProvincia"] == 17
+    assert session.post.await_args.kwargs["json"]["idProducto"] == 4

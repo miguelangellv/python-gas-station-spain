@@ -7,7 +7,7 @@ from pathlib import Path
 
 import aiohttp
 import tenacity
-from tenacity import stop_after_attempt, wait_fixed
+from tenacity import retry_if_not_exception_type, stop_after_attempt, wait_fixed
 
 from .exceptions import GasStationServerUnavailableException
 
@@ -55,6 +55,10 @@ def _create_session(headers: dict[str, str]) -> aiohttp.ClientSession:
 
 
 _SSL_CONTEXT = _build_ssl_context()
+
+# Retry network errors, but not an answer 5xx: the server is overloaded or
+# down, and asking again at once only adds load. Callers retry later.
+_RETRY = retry_if_not_exception_type(GasStationServerUnavailableException)
 
 
 @dataclass
@@ -152,7 +156,7 @@ class GasStation:
         )
 
 
-@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), reraise=True)
+@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), retry=_RETRY, reraise=True)
 async def get_gas_stations(
     province_id: int | None = None,
     municipality_id: int | None = None,
@@ -181,7 +185,7 @@ async def get_gas_stations(
     return [GasStation.from_list(s["estacion"]) for s in data["estaciones"]]
 
 
-@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), reraise=True)
+@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), retry=_RETRY, reraise=True)
 async def get_prices_by_province(province_id: int, product_id: int) -> dict[int, float]:
     """Get the price of one product in all stations of a province, by station id.
 
@@ -213,7 +217,7 @@ async def get_prices_by_province(province_id: int, product_id: int) -> dict[int,
     }
 
 
-@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), reraise=True)
+@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), retry=_RETRY, reraise=True)
 async def get_price(station_id, product_id) -> float:
     """Get the actual product price in selected station."""
 
@@ -231,7 +235,7 @@ async def get_price(station_id, product_id) -> float:
     return data[f"precio{product.code}"]
 
 
-@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), reraise=True)
+@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), retry=_RETRY, reraise=True)
 async def get_prices(station_id) -> dict[int, float]:
     """Get the prices of all products sold in a station, by product id."""
 
@@ -252,7 +256,7 @@ async def get_prices(station_id) -> dict[int, float]:
     }
 
 
-@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), reraise=True)
+@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), retry=_RETRY, reraise=True)
 async def get_gas_station(station_id) -> GasStation:
     """Get gas station by id."""
 
@@ -274,7 +278,7 @@ def get_products() -> list[Product]:
     return list(_PRODUCTS.values())
 
 
-@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), reraise=True)
+@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), retry=_RETRY, reraise=True)
 async def get_provinces() -> list[Province]:
     """Get provinces list."""
 
@@ -291,7 +295,7 @@ async def get_provinces() -> list[Province]:
     return [Province(id=p["id"], name=p["nombre"].title()) for p in data["provincias"]]
 
 
-@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), reraise=True)
+@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), retry=_RETRY, reraise=True)
 async def get_municipalities(id_province: str) -> list[Municipality]:
     """Get municipalities list."""
 

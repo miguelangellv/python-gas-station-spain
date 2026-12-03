@@ -121,6 +121,7 @@ class GasStation:
     latitude: float
     longitude: float
     municipality: str
+    postal_code: str | None = None
 
     @staticmethod
     def from_list(data: dict) -> "GasStation":
@@ -133,6 +134,7 @@ class GasStation:
             latitude=data["coordenadaY_dec"],
             longitude=data["coordenadaX_dec"],
             municipality=data["localidad"].strip().title(),
+            postal_code=data.get("codPostal"),
         )
 
     @staticmethod
@@ -146,6 +148,7 @@ class GasStation:
             latitude=data["coordenadaY"],
             longitude=data["coordenadaX"],
             municipality=data["localidad"].strip().title(),
+            postal_code=data.get("codPostal"),
         )
 
 
@@ -194,6 +197,27 @@ async def get_price(station_id, product_id) -> float:
     product = _PRODUCTS[product_id]
     await session.close()
     return data[f"precio{product.code}"]
+
+
+@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), reraise=True)
+async def get_prices(station_id) -> dict[int, float]:
+    """Get the prices of all products sold in a station, by product id."""
+
+    headers = {"Accept": "application/json"}
+    session = _create_session(headers=headers)
+    response = await session.get(_STATION_ENDPOINT.format(station_id))
+
+    if response.status >= 500:
+        await session.close()
+        raise GasStationServerUnavailableException(response.status)
+
+    data = await response.json()
+    await session.close()
+    return {
+        product.id: data[f"precio{product.code}"]
+        for product in _PRODUCTS.values()
+        if data.get(f"precio{product.code}") is not None
+    }
 
 
 @tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), reraise=True)

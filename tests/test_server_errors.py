@@ -24,14 +24,13 @@ async def test_get_gas_stations_server_error_500():
         mock_session.close = AsyncMock()
         mock_create_session.return_value = mock_session
 
-        # Test that it raises the exception (tenacity will retry but will keep getting 500)
+        # The server answers 5xx: raised at once, without retries
         with pytest.raises(gss.GasStationServerUnavailableException) as exc_info:
             await gss.get_gas_stations(province_id=4)
 
         assert exc_info.value.status_code == 500
         assert "500" in str(exc_info.value)
-        # Due to retries (3 attempts), close should be called 3 times
-        assert mock_session.close.call_count == 3
+        assert mock_session.close.call_count == 1
 
 
 @pytest.mark.asyncio
@@ -55,7 +54,7 @@ async def test_get_gas_stations_server_error_502():
             await gss.get_gas_stations(province_id=4)
 
         assert exc_info.value.status_code == 502
-        assert mock_session.close.call_count == 3
+        assert mock_session.close.call_count == 1
 
 
 @pytest.mark.asyncio
@@ -79,7 +78,7 @@ async def test_get_gas_stations_server_error_503():
             await gss.get_gas_stations(province_id=4)
 
         assert exc_info.value.status_code == 503
-        assert mock_session.close.call_count == 3
+        assert mock_session.close.call_count == 1
 
 
 @pytest.mark.asyncio
@@ -103,7 +102,7 @@ async def test_get_price_server_error_500():
             await gss.get_price(station_id=9131, product_id=4)
 
         assert exc_info.value.status_code == 500
-        assert mock_session.close.call_count == 3
+        assert mock_session.close.call_count == 1
 
 
 @pytest.mark.asyncio
@@ -127,7 +126,7 @@ async def test_get_gas_station_server_error_500():
             await gss.get_gas_station(station_id=9131)
 
         assert exc_info.value.status_code == 500
-        assert mock_session.close.call_count == 3
+        assert mock_session.close.call_count == 1
 
 
 @pytest.mark.asyncio
@@ -151,7 +150,7 @@ async def test_get_provinces_server_error_500():
             await gss.get_provinces()
 
         assert exc_info.value.status_code == 500
-        assert mock_session.close.call_count == 3
+        assert mock_session.close.call_count == 1
 
 
 @pytest.mark.asyncio
@@ -175,7 +174,7 @@ async def test_get_municipalities_server_error_500():
             await gss.get_municipalities(id_province="04")
 
         assert exc_info.value.status_code == 500
-        assert mock_session.close.call_count == 3
+        assert mock_session.close.call_count == 1
 
 
 @pytest.mark.asyncio
@@ -221,3 +220,20 @@ async def test_get_gas_stations_success_with_mock():
         assert stations[0].marquee == "Test Station"
         assert stations[0].province == "ALMERÍA"
         mock_session.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_network_errors_are_still_retried():
+    """A connection error (not an answer of the server) is retried three times."""
+    import aiohttp  # pylint: disable=import-outside-toplevel
+
+    with patch("gas_station_spain_api.gas_station._create_session") as mock_create_session, patch(
+        "gas_station_spain_api.gas_station.wait_fixed"
+    ):
+        mock_session = MagicMock()
+        mock_session.get = AsyncMock(side_effect=aiohttp.ClientConnectionError("reset"))
+        mock_session.close = AsyncMock()
+        mock_create_session.return_value = mock_session
+        with pytest.raises(aiohttp.ClientConnectionError):
+            await gss.get_prices(1234)
+        assert mock_session.get.await_count == 3

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import aiohttp
 import tenacity
-from tenacity import stop_after_attempt, wait_fixed
+from tenacity import retry_if_not_exception_type, stop_after_attempt, wait_fixed
 
 from .exceptions import GasStationServerUnavailableException
 
@@ -56,6 +56,10 @@ def _create_session(headers: dict[str, str]) -> aiohttp.ClientSession:
 
 _SSL_CONTEXT = _build_ssl_context()
 
+# Retry network errors, but not an answer 5xx: the server is overloaded or
+# down, and asking again at once only adds load. Callers retry later.
+_RETRY = retry_if_not_exception_type(GasStationServerUnavailableException)
+
 
 @dataclass
 class Product:
@@ -90,13 +94,13 @@ _PRODUCTS = {
     6: Product(id=6, name="Gasóleo B", code="GasoleoB"),
     7: Product(id=7, name="Gasóleo C", code="GasoleoC"),
     8: Product(id=8, name="Biodiésel", code="Biodiesel"),
-    16: Product(id=16, name="Bioetanol", code="Biotanol"),
+    16: Product(id=16, name="Bioetanol", code="Bioetanol"),
     17: Product(id=17, name="Gases licuados del petróleo (GLP)", code="GasesLicuados"),
     18: Product(id=18, name="Gas natural comprimido", code="GasNatComp"),
     19: Product(id=19, name="Gas natural licuado", code="GasNatLicuado"),
     20: Product(id=20, name="Gasolina 95 E5 Premium", code="Gasolina95E5Premium"),
     21: Product(id=21, name="Gasolina 98 E10", code="Gasolina98E10"),
-    22: Product(id=22, name="Hidrógeno", code="H2"),
+    22: Product(id=22, name="Hidrógeno", code="Hidrogeno"),
     23: Product(id=23, name="Gasolina 95 E10", code="Gasolina95E10"),
     24: Product(id=24, name="Gasolina 95 E25", code="Gasolina95E25"),
     25: Product(id=25, name="Gasolina 95 E85", code="Gasolina95E85"),
@@ -121,6 +125,7 @@ class GasStation:
     latitude: float
     longitude: float
     municipality: str
+    postal_code: str | None = None
 
     @staticmethod
     def from_list(data: dict) -> "GasStation":
@@ -133,6 +138,7 @@ class GasStation:
             latitude=data["coordenadaY_dec"],
             longitude=data["coordenadaX_dec"],
             municipality=data["localidad"].strip().title(),
+            postal_code=data.get("codPostal"),
         )
 
     @staticmethod
@@ -146,10 +152,11 @@ class GasStation:
             latitude=data["coordenadaY"],
             longitude=data["coordenadaX"],
             municipality=data["localidad"].strip().title(),
+            postal_code=data.get("codPostal"),
         )
 
 
-@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), reraise=True)
+@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), retry=_RETRY, reraise=True)
 async def get_gas_stations(
     province_id: int | None = None,
     municipality_id: int | None = None,
@@ -178,7 +185,39 @@ async def get_gas_stations(
     return [GasStation.from_list(s["estacion"]) for s in data["estaciones"]]
 
 
-@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), reraise=True)
+@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), retry=_RETRY, reraise=True)
+async def get_prices_by_province(province_id: int, product_id: int) -> dict[int, float]:
+    """Get the price of one product in all stations of a province, by station id.
+
+    One request for all stations of a province, instead of one per station.
+    """
+
+    headers = {"Accept": "application/json"}
+    session = _create_session(headers=headers)
+    response = await session.post(
+        _STATIONS_ENDPOINT,
+        json={
+            "tipoEstacion": "EESS",
+            "idProvincia": province_id,
+            "idMunicipio": None,
+            "idProducto": product_id,
+        },
+    )
+
+    if response.status >= 500:
+        await session.close()
+        raise GasStationServerUnavailableException(response.status)
+
+    data = await response.json()
+    await session.close()
+    return {
+        s["estacion"]["id"]: s["precio"]
+        for s in data["estaciones"]
+        if s.get("precio") is not None
+    }
+
+
+@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), retry=_RETRY, reraise=True)
 async def get_price(station_id, product_id) -> float:
     """Get the actual product price in selected station."""
 
@@ -196,7 +235,28 @@ async def get_price(station_id, product_id) -> float:
     return data[f"precio{product.code}"]
 
 
-@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), reraise=True)
+@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), retry=_RETRY, reraise=True)
+async def get_prices(station_id) -> dict[int, float]:
+    """Get the prices of all products sold in a station, by product id."""
+
+    headers = {"Accept": "application/json"}
+    session = _create_session(headers=headers)
+    response = await session.get(_STATION_ENDPOINT.format(station_id))
+
+    if response.status >= 500:
+        await session.close()
+        raise GasStationServerUnavailableException(response.status)
+
+    data = await response.json()
+    await session.close()
+    return {
+        product.id: data[f"precio{product.code}"]
+        for product in _PRODUCTS.values()
+        if data.get(f"precio{product.code}") is not None
+    }
+
+
+@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), retry=_RETRY, reraise=True)
 async def get_gas_station(station_id) -> GasStation:
     """Get gas station by id."""
 
@@ -218,7 +278,7 @@ def get_products() -> list[Product]:
     return list(_PRODUCTS.values())
 
 
-@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), reraise=True)
+@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), retry=_RETRY, reraise=True)
 async def get_provinces() -> list[Province]:
     """Get provinces list."""
 
@@ -235,7 +295,7 @@ async def get_provinces() -> list[Province]:
     return [Province(id=p["id"], name=p["nombre"].title()) for p in data["provincias"]]
 
 
-@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), reraise=True)
+@tenacity.retry(stop=stop_after_attempt(3), wait=wait_fixed(2), retry=_RETRY, reraise=True)
 async def get_municipalities(id_province: str) -> list[Municipality]:
     """Get municipalities list."""
 
